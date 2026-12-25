@@ -4,6 +4,7 @@
 
 - [ ] **Low · Library health check.** Report unreadable files and orphaned .fstop sidecars for review without changing any files.
 - [ ] **Low–medium · Import History.** Save a summary of each import with copied, skipped, and failed files, and let the user reopen its destination folders.
+- [ ] **Medium · Delete after import.** Add an opt-in “Delete after import” checkbox, off by default. After import completes, move only source files with a verified, separate imported copy to the macOS Trash. Leave skipped, failed, and unverified originals in place. If the import is canceled, keep all originals. If Trash is unavailable or a move fails, leave the original in place and report it in the import summary. Never permanently delete files.
 - [ ] **Medium · Edit saved red-eye corrections.** When Red-eye Removal opens, show all saved correction circles on the current photo. Select any circle to move it, resize it, adjust darkening, or remove it.
 - [ ] **Medium · Autofocus point indicator.** Add a toggle to overlay the camera-recorded autofocus point in Library’s single-photo preview and Develop. Start with Nikon NEF MakerNotes and verify placement on a copy of the Nikon D700 sample SHA_7005.NEF, which records primary point E1. Keep the marker aligned through orientation, crop, zoom, and pan. Show the primary point when tracking points are absent.
 - [ ] **Medium · Compare photos side by side.** Show two selected photos with linked zoom and pan to compare focus and detail.

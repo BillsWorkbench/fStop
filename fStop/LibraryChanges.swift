@@ -96,7 +96,7 @@ extension PhotoScanner {
             let url = photos[path]?.url ?? canonicalRoot.appendingPathComponent(path)
             inspected += 1
             let values: URLResourceValues
-            do { values = try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .contentTypeKey, .contentModificationDateKey, .fileSizeKey]) }
+            do { values = try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey, .contentModificationDateKey, .fileSizeKey]) }
             catch {
                 let error = error as NSError
                 if error.domain != NSCocoaErrorDomain || ![NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code) { return scan(root) }
@@ -104,7 +104,7 @@ extension PhotoScanner {
                 continue
             }
             guard values.isRegularFile == true, values.isSymbolicLink != true, values.isHidden != true,
-                  isMedia(url, type: values.contentType) else { remove(path); continue }
+                  isMedia(url, type: PhotoScanner.mediaType(url)) else { remove(path); continue }
             let photo = PhotoFile(url: url, modifiedDate: values.contentModificationDate, fileSize: values.fileSize)
             photos[path] = photo
             notes.removeValue(forKey: photo.id); errors.removeValue(forKey: photo.id)

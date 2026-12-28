@@ -2,11 +2,11 @@
 
 fStop is a native macOS photo and video library and RAW photo editor. It works with folders you manage in Finder and stores edits alongside photos.
 
-## Install fStop 0.20
+## Install fStop 0.22
 
 **Requirements:** An Apple silicon Mac running macOS 15 or later. RAW support depends on the camera formats macOS can decode.
 
-1. Download [fStop-0.20.dmg](https://github.com/BillsWorkbench/fStop/releases/download/v0.20/fStop-0.20.dmg).
+1. Download [fStop-0.22.dmg](https://github.com/BillsWorkbench/fStop/releases/download/v0.22/fStop-0.22.dmg).
 2. Open the disk image and drag **fStop** into **Applications**. If updating, quit the old app first.
 3. Launch **fStop** from **Applications**. Choose your top-level photo library folder to browse its photos and subfolders.
 
@@ -32,10 +32,10 @@ fStop saves ratings, keywords, captions, and adjustments in `.fstop` sidecar fil
 
 ## Build from source
 
-Get the [source for fStop 0.20](https://github.com/BillsWorkbench/fStop/tree/v0.20) or clone that version:
+Get the [source for fStop 0.22](https://github.com/BillsWorkbench/fStop/tree/v0.22) or clone that version:
 
 ```sh
-git clone --branch v0.20 https://github.com/BillsWorkbench/fStop.git
+git clone --branch v0.22 https://github.com/BillsWorkbench/fStop.git
 cd fStop
 open fStop.xcodeproj
 ```
@@ -45,5 +45,5 @@ In Xcode, select the **fStop** scheme and choose **Run**.
 ## Backlog and feedback
 
 - [Browse the design references](docs/design/) for the original icon, appearance concept, and style board.
-- [Read BACKLOG.md](https://github.com/BillsWorkbench/fStop/blob/v0.20/BACKLOG.md) for planned features and known issues.
+- [Read BACKLOG.md](https://github.com/BillsWorkbench/fStop/blob/v0.22/BACKLOG.md) for planned features and known issues.
 - [Report an issue](https://github.com/BillsWorkbench/fStop/issues) with your fStop version, macOS version, file format, and steps to reproduce it.

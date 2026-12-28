@@ -5,7 +5,7 @@ struct PublishControls: View {
     @ObservedObject var export: ExportController
     @State private var photosChoice = PhotosLibrarySender.Copy.edited
     @EnvironmentObject private var develop: DevelopSettings
-    private var selectedCount: Int { library.selectedPhotos.filter { !$0.isVideo }.count }
+    private var selectedCount: Int { library.exportSelection.count }
     private var sizeChoice: Binding<Int> {
         Binding(get: { [0,2048,4096].contains(export.options.longestEdge) ? export.options.longestEdge : -1 }, set: { value in
             export.options.longestEdge = value == -1 ? 3000 : value
@@ -15,7 +15,11 @@ struct PublishControls: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Export your finished photos.").font(.callout).foregroundStyle(.secondary)
-                Text("\(selectedCount) selected").font(.caption)
+                Text("Export \(selectedCount) of \(library.exportCandidates.count) photos").font(.caption)
+                if library.publishFilter.mode != .all {
+                    Text(library.filterSelectionOnly ? "Exporting matches from your selection" : "Exporting all matches in this view")
+                        .font(.callout.bold()).foregroundStyle(Color("BrandOrange"))
+                }
                 Divider()
                 Text("Export").font(.subheadline.bold())
                 VStack(alignment: .leading, spacing: 12) {

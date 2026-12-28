@@ -9,6 +9,10 @@ final class LibraryModel: ObservableObject {
     private var draftBases: [URL: NotesSnapshot] = [:]
     @Published private(set) var savingNoteIDs: Set<URL> = []
     @Published private(set) var writeAccessURL: URL?
+    @Published var filterSelectionOnly = false { didSet { publishPreview = nil } }
+    @Published var publishPreview: URL?
+    @Published var publishFilter = StarFilter() { didSet { publishPreview = nil } }
+    @Published var developFilter = StarFilter()
     @Published var notesFilter = NotesFilter() { didSet { applyFilter(); saveSession() } }
     @Published var operationError: String?
     @Published private(set) var isMaintainingCache = false
@@ -1324,5 +1328,54 @@ extension LibraryModel {
         undoManager?.setActionName("Discard Pending Edits")
         autoSaveTasks[url]?.cancel()
         discardDraft(for: url)
+    }
+}
+
+nonisolated struct StarFilter: Equatable {
+    enum Mode: String, CaseIterable {
+        case all = "All photos", exact = "Exactly", minimum = "At least", maximum = "At most", none = "Unrated only"
+    }
+    var mode = Mode.all
+    var stars = 1
+    func selecting(_ value: Int) -> Self {
+        Self(mode: mode == .all || mode == .none ? .minimum : mode, stars: value)
+    }
+    func matches(_ rating: Int) -> Bool {
+        switch mode {
+        case .all: true
+        case .none: rating == 0
+        case .exact: rating == stars
+        case .minimum: rating >= stars
+        case .maximum: rating > 0 && rating <= stars
+        }
+    }
+}
+
+extension LibraryModel {
+    func filmstrip(_ publishing: Bool) -> [PhotoFile] {
+        let filter = publishing ? publishFilter : developFilter
+        guard filter.mode != .all else { return photos }
+        if publishing { return exportSelection }
+        return photos.filter { filter.matches(draft(for: $0.id).rating) }
+    }
+
+    func currentFrame(_ publishing: Bool) -> PhotoFile? {
+        let id = publishing ? publishPreview ?? selection.id : selection.id
+        let filter = publishing ? publishFilter : developFilter
+        if let frame = photos.first(where: { $0.id == id }),
+           filter.mode == .all || ((!publishing || ((!filterSelectionOnly || selection.ids.contains(frame.id)) && !frame.isVideo)) && filter.matches(draft(for: frame.id).rating)) {
+            return frame
+        }
+        guard filter.mode != .all else { return nil }
+        return photos.first { (!publishing || ((!filterSelectionOnly || selection.ids.contains($0.id)) && !$0.isVideo)) && filter.matches(draft(for: $0.id).rating) }
+    }
+
+    var exportCandidates: [PhotoFile] {
+        let source = publishFilter.mode == .all || filterSelectionOnly ? selectedPhotos : photos
+        return source.filter { !$0.isVideo }
+    }
+
+    var exportSelection: [PhotoFile] {
+        exportCandidates.filter { publishFilter.matches(draft(for: $0.id).rating) }
     }
 }

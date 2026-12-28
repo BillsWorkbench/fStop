@@ -22,6 +22,10 @@ struct ContentView: View {
     @State private var developedImage: DevelopImage?
     @State private var showingKeywords = false
     @State private var showingPendingSaves = false
+    @State private var comparison: NSWindow?
+    @StateObject private var job = LibraryJob()
+    @State private var hint = ""
+    @State private var showingCare = false
     @State private var showingCache = false
     @State private var editingKeyword = false
     @FocusState private var searchFocused: Bool
@@ -34,6 +38,31 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             windowHeader
+                .overlayPreferenceValue(HintAnchor.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor, !hint.isEmpty {
+                            let rect = proxy[anchor]
+                            let width = min(270, proxy.size.width - 12)
+                            let half = width / 2
+                            let x = min(proxy.size.width-half-6, max(half+6, rect.midX))
+                            Text(hint)
+                                .font(.callout).multilineTextAlignment(.center)
+                                .padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                                .shadow(radius: 3).frame(width: width).fixedSize(horizontal: false, vertical: true)
+                                .offset(x: x-half, y: max(proxy.size.height, rect.maxY)+3)
+                        }
+                    }.allowsHitTesting(false)
+                }.zIndex(3)
+            if job.running {
+                JobProgress(job: job).padding(.horizontal).padding(.vertical, 6)
+            } else if let result = job.report {
+                HStack {
+                    Text(job.status).font(.callout)
+                    if !result.issues.isEmpty && job.source == library.root { Button("Review") { showingCare = true } }
+                    Spacer()
+                    Button("Dismiss") { job.report = nil }
+                }.padding(.horizontal).padding(.vertical, 5)
+            }
             Divider()
             HSplitView {
                 sidebar
@@ -65,11 +94,22 @@ struct ContentView: View {
             library.restoreSession()
             if !library.searchQuery.isEmpty { library.workspace.showingSearch = true }
         }
+        .onChange(of: workspace) { previous, tab in
+            hint = ""
+            if tab == .publish {
+                if previous == .develop && library.developFilter.mode != .all {
+                    library.publishFilter = library.developFilter
+                }
+                library.filterSelectionOnly = false
+                library.publishPreview = nil
+            }
+        }
         .onChange(of: library.selectedFolder?.path) { _, _ in
             mapFocus = nil
             mapRequest = UUID()
         }
         .onChange(of: library.root) { _, root in
+            library.filterSelectionOnly = false; library.publishFilter = StarFilter(); library.developFilter = StarFilter()
             if importRequest?.root != root { clearImportReview() }
         }
         .alert("fStop", isPresented: Binding(get: { library.operationError != nil }, set: { if !$0 { library.operationError = nil } })) {
@@ -132,6 +172,23 @@ struct ContentView: View {
         .background(Color("WorkspaceChrome"))
     }
 
+    private struct ToolGroup<Content: View>: View {
+        let title: String
+        let content: Content
+        init(_ title: String, @ViewBuilder content: () -> Content) {
+            self.title = title
+            self.content = content()
+        }
+        var body: some View {
+            VStack(spacing: 1) {
+                HStack(spacing: 9) { content }
+                Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 3)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        }
+    }
+
     private var windowHeader: some View {
         ZStack {
             HStack(spacing: 0) {
@@ -141,12 +198,18 @@ struct ContentView: View {
                 Text("Stop").font(.system(size: 24, weight: .semibold)).tracking(-0.7)
                     .accessibilityHidden(true)
             }
+            .overlay(alignment: .trailing) {
+                if Bundle.main.bundleIdentifier == "photo.pixelroll.workflowtest" {
+                    Text("TEST 44").font(.caption2.bold()).foregroundStyle(Color("BrandOrange")).offset(x: 52)
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("fStop")
             .padding(.leading, 82)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
+                ToolGroup("Theme") {
                 Button {
                     appearance = appearance.opposite
                 } label: {
@@ -154,22 +217,28 @@ struct ContentView: View {
                 }
                 .accessibilityLabel("Switch to \(appearance.opposite.rawValue) mode")
                 .accessibilityValue(appearance.rawValue)
-                .help("Switch to \(appearance.opposite.rawValue) mode")
+                .toolbarHint($hint, "Switch to \(appearance.opposite.rawValue) mode")
 
+                }
                 if workspace == .library {
                     libraryTools
                 } else if workspace == .develop || workspace == .publish {
-                    Button { library.revealInFinder() } label: { Label("Reveal in Finder", systemImage: "folder") }
-                        .disabled(selectedPhoto == nil || library.libraryUnavailable)
+                    ToolGroup("Files") {
+                    Button {
+                        if let photo = library.currentFrame(workspace == .publish) { library.revealInFinder(photo.url) }
+                    } label: { Label("Reveal in Finder", systemImage: "folder") }
+                        .toolbarHint($hint, "Reveal the displayed original in Finder")
+                        .disabled(library.currentFrame(workspace == .publish) == nil || library.libraryUnavailable)
                     Button(action: library.chooseFolder) { Label("Open Folder", systemImage: "folder.badge.plus") }
+                        .toolbarHint($hint, "Open another photo library")
+                    }
                 }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .controlSize(.large)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(.regularMaterial, in: Capsule())
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: 52)
         .background {
@@ -225,6 +294,28 @@ struct ContentView: View {
                     .frame(height: 28)
                     HStack(spacing: 8) {
                         Spacer()
+                        Button("Compare", systemImage: "rectangle.split.2x1") {
+                            guard let root = library.root, library.selectedPhotos.count == 2 else { return }
+                            comparison?.close()
+                            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 660),
+                                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                                  backing: .buffered, defer: false)
+                            window.isReleasedWhenClosed = false
+                            window.title = "Compare Photos"
+                            window.collectionBehavior = .fullScreenPrimary
+                            let host = NSHostingController(rootView: ComparePhotos(photos: library.selectedPhotos,
+                                root: root, library: library, close: { [weak window] in window?.close() }))
+                            host.sizingOptions = []
+                            window.contentViewController = host
+                            window.contentMinSize = NSSize(width: 760, height: 420)
+                            window.setContentSize(NSSize(width: 1050, height: 660))
+                            if !window.setFrameUsingName("ComparisonWindow") { window.center() }
+                            window.setFrameAutosaveName("ComparisonWindow")
+                            comparison = window
+                            window.makeKeyAndOrderFront(nil)
+                        }
+                        .disabled(library.selection.ids.count != 2 || library.selectedPhotos.contains(where: { $0.isVideo }))
+                        .help("Compare two photos in a resizable window")
                         Image(systemName: "square.grid.2x2").foregroundStyle(.secondary)
                         Slider(value: $library.thumbnailSize, in: 120...300, step: 20)
                             .frame(width: 85).accessibilityLabel("Thumbnail Size")
@@ -391,71 +482,83 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var libraryTools: some View {
-        Button {
-            if library.workspace.showingSearch { closeSearch() }
-            else { library.workspace.showingSearch = true; searchFocused = true }
-        } label: {
-            Label("Search Files", systemImage: "magnifyingglass")
+        ToolGroup("Files") {
+            Button { library.revealInFinder() } label: {
+                Label("Reveal in Finder", systemImage: "folder")
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(selectedPhoto == nil || library.libraryUnavailable)
+            .toolbarHint($hint, "Reveal selected original in Finder (Shift-Command-R)")
+            Button { workspace = .importPhotos } label: {
+                Label("Import Workspace", systemImage: "square.and.arrow.down")
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .toolbarHint($hint, "Import photos and videos from a folder (Shift-Command-I)")
+            Button(action: library.chooseFolder) { Label("Open Folder", systemImage: "folder.badge.plus") }
+                .keyboardShortcut("o", modifiers: .command)
+                .toolbarHint($hint, "Open a photo folder")
+            Button(action: library.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
+                .disabled(library.root == nil || library.isScanning)
+                .toolbarHint($hint, "Scan this folder again")
         }
-        .keyboardShortcut("f", modifiers: .command)
-        .disabled(library.root == nil || library.isScanning)
-        .help("Search files and metadata in the selected folder and its subfolders (Command-F)")
-        if !library.photos.isEmpty && !library.isScanning {
+        ToolGroup("Find") {
             Button {
-                library.workspace.showingPreview.toggle()
-                browserFocused = true
+                if library.workspace.showingSearch { closeSearch() }
+                else { library.workspace.showingSearch = true; searchFocused = true }
             } label: {
-                Label(library.workspace.showingPreview ? "Show Library" : "Show Preview", systemImage: library.workspace.showingPreview ? "square.grid.2x2" : "photo")
+                Label("Search Files", systemImage: "magnifyingglass")
             }
-            .help(library.workspace.showingPreview ? "Return to the library layout (Escape)" : "Preview selected item (Space)")
-            Button { move(-1); browserFocused = true } label: {
-                Label("Previous Photo", systemImage: "chevron.left")
-            }
-            .disabled(selectedIndex <= 0)
-            Button { move(1); browserFocused = true } label: {
-                Label("Next Photo", systemImage: "chevron.right")
-            }
-            .disabled(selectedIndex >= library.photos.count - 1)
-        }
-        Button { library.workspace.showingFilters.toggle(); editingKeyword = false; browserFocused = true } label: {
-            Label(library.workspace.showingFilters ? "Hide Filters" : "Show Filters", systemImage: library.notesFilter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        }
-        .help(library.notesFilter.active ? "Filters are active. Show or hide the filter bar." : "Show or hide the filter bar")
-        Button { showingPendingSaves = true } label: {
-            Label("Unsaved Changes (\(library.currentPendingIDs.count))", systemImage: library.currentPendingIDs.isEmpty ? "checkmark.circle" : "exclamationmark.circle.fill")
-        }.help(library.currentPendingIDs.isEmpty ? "All changes saved — view save status" : "Review and retry unsaved changes across the library")
-        .disabled(library.root == nil)
-        Button { showingCache = true } label: { Label("Library Cache", systemImage: "internaldrive") }
-            .help("View cache size, clear cached data, or rebuild the library index")
-        Button { showingKeywords = true } label: {
-            Label("Manage Keywords", systemImage: "tag")
-        }
-        .disabled(library.root == nil || library.libraryUnavailable)
-        .help("Rename, merge, or delete saved fStop keywords across this library")
-        Button {
-            library.workspace.showingInformation.toggle()
-        } label: {
-            Label(library.workspace.showingInformation ? "Hide Photo Information" : "Show Photo Information", systemImage: "info.circle")
-        }
-        .keyboardShortcut("i", modifiers: [.command, .option])
-        .help("Show or hide photo information (Option-Command-I)")
-        Button { library.revealInFinder() } label: {
-            Label("Reveal in Finder", systemImage: "folder.badge.questionmark")
-        }
-        .keyboardShortcut("r", modifiers: [.command, .shift])
-        .disabled(selectedPhoto == nil || library.libraryUnavailable)
-        .help("Reveal selected original in Finder (Shift-Command-R)")
-        Button { workspace = .importPhotos } label: {
-            Label("Import Workspace", systemImage: "square.and.arrow.down")
-        }
-        .keyboardShortcut("i", modifiers: [.command, .shift])
-        .help("Open Import")
-        Button(action: library.chooseFolder) { Label("Open Folder", systemImage: "folder.badge.plus") }
-            .keyboardShortcut("o", modifiers: .command)
-            .help("Open a photo folder")
-        Button(action: library.refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
+            .keyboardShortcut("f", modifiers: .command)
             .disabled(library.root == nil || library.isScanning)
-            .help("Scan this folder again")
+            .toolbarHint($hint, "Search files and metadata in the selected folder and its subfolders (Command-F)")
+            Button { library.workspace.showingFilters.toggle(); editingKeyword = false; browserFocused = true } label: {
+                Label(library.workspace.showingFilters ? "Hide Filters" : "Show Filters", systemImage: library.notesFilter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            }
+            .toolbarHint($hint, library.notesFilter.active ? "Filters are active. Show or hide the filter bar." : "Show or hide the filter bar")
+            Button { showingKeywords = true } label: {
+                Label("Manage Keywords", systemImage: "tag")
+            }
+            .disabled(library.root == nil || library.libraryUnavailable)
+            .toolbarHint($hint, "Rename, merge, or delete saved fStop keywords across this library")
+        }
+        ToolGroup("View") {
+            if !library.photos.isEmpty && !library.isScanning {
+                Button {
+                    library.workspace.showingPreview.toggle()
+                    browserFocused = true
+                } label: {
+                    Label(library.workspace.showingPreview ? "Show Library" : "Show Preview", systemImage: library.workspace.showingPreview ? "square.grid.2x2" : "photo")
+                }
+                .toolbarHint($hint, library.workspace.showingPreview ? "Return to the library layout (Escape)" : "Preview selected item (Space)")
+                Button { move(-1); browserFocused = true } label: {
+                    Label("Previous Photo", systemImage: "chevron.left")
+                }
+                .disabled(selectedIndex <= 0).toolbarHint($hint, "Previous photo (Left Arrow)")
+                Button { move(1); browserFocused = true } label: {
+                    Label("Next Photo", systemImage: "chevron.right")
+                }
+                .disabled(selectedIndex >= library.photos.count - 1).toolbarHint($hint, "Next photo (Right Arrow)")
+            }
+            Button {
+                library.workspace.showingInformation.toggle()
+            } label: {
+                Label(library.workspace.showingInformation ? "Hide Photo Information" : "Show Photo Information", systemImage: "info.circle")
+            }
+            .keyboardShortcut("i", modifiers: [.command, .option])
+            .toolbarHint($hint, "Show or hide photo information (Option-Command-I)")
+        }
+        ToolGroup("Library") {
+            Button { showingPendingSaves = true } label: {
+                Label("Unsaved Changes (\(library.currentPendingIDs.count))", systemImage: library.currentPendingIDs.isEmpty ? "checkmark.circle" : "exclamationmark.circle.fill")
+            }.toolbarHint($hint, library.currentPendingIDs.isEmpty ? "All changes saved — view save status" : "Review and retry unsaved changes across the library")
+            .disabled(library.root == nil)
+            Button { showingCare = true } label: { Label("Library Health and Backup", systemImage: "externaldrive.badge.checkmark") }
+                .disabled(library.root == nil || library.libraryUnavailable)
+                .toolbarHint($hint, "Library Health and Backup — check files or back up this library")
+                .sheet(isPresented: $showingCare) { if let root = library.root { LibraryCare(library: library, root: root, job: job) } }
+            Button { showingCache = true } label: { Label("Library Cache", systemImage: "internaldrive") }
+                .toolbarHint($hint, "View cache size, clear cached data, or rebuild the library index")
+        }
     }
 
     private func chooseImportFolder() {
@@ -491,7 +594,7 @@ struct ContentView: View {
         guard let photo = report.firstImportedPhoto else { return }
         let count = report.copied == 1 ? "1 photo imported" : "\(report.copied) photos imported"
         let duplicates = report.duplicates == 0 ? "" : " · \(report.duplicates) duplicates skipped"
-        library.openImportedPhoto(photo, summary: count + duplicates)
+        library.openImportedPhoto(photo, summary: count + duplicates + (report.trashed > 0 ? " · \(report.trashed) moved to Trash" : ""))
         clearImportReview()
         workspace = .library
         if !report.failures.isEmpty {
@@ -886,6 +989,8 @@ private struct PhotoPreview: View {
     let adjustments: PhotoAdjustments
     let close: () -> Void
     private struct Request: Equatable { let photo: PhotoFile; let adjustments: PhotoAdjustments }
+    @AppStorage("fStop.showFocus") private var showFocus = false
+    @State private var focus: NikonFocus?
     @State private var image: CGImage?
     @State private var finished = false
 
@@ -893,7 +998,7 @@ private struct PhotoPreview: View {
         ZStack {
             Color.black.opacity(0.94)
             if let image {
-                DevelopCanvas(image: image, actualPixels: false, photoID: photo.id, doubleClick: close)
+                DevelopCanvas(image: image, actualPixels: false, photoID: photo.id, doubleClick: close, focusPoint: showFocus ? focus?.projected(adjustments) : nil)
                     .accessibilityLabel(photo.url.lastPathComponent)
             } else if finished {
                 ContentUnavailableView("Preview Unavailable", systemImage: "photo.badge.exclamationmark",
@@ -904,6 +1009,15 @@ private struct PhotoPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            FocusToggle(enabled: $showFocus, focus: focus).padding(10)
+        }
+        .task(id: showFocus) {
+            guard showFocus else { return }
+            let url = photo.url
+            let result = await Task.detached { NikonFocus.read(url) }.value
+            if !Task.isCancelled { focus = result }
+        }
         .task(id: Request(photo: photo, adjustments: adjustments.visual)) {
             let decoded: CGImage?
             if adjustments.hasEdits || (adjustments.enhancedRaw && PhotoScanner.rawExtensions.contains(photo.url.pathExtension.lowercased())) {
@@ -946,4 +1060,23 @@ struct AdjustmentContextMenu: View {
 private enum LibraryLayout: String, CaseIterable, Identifiable {
     case grid = "Grid", bento = "Bento", map = "Map"
     var id: Self { self }
+}
+
+
+private struct HintAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let anchor = nextValue() { value = anchor }
+    }
+}
+
+private extension View {
+    func toolbarHint(_ hint: Binding<String>, _ text: String) -> some View {
+        contentShape(Rectangle()).accessibilityHint(text)
+            .anchorPreference(key: HintAnchor.self, value: .bounds) { hint.wrappedValue == text ? $0 : nil }
+            .onHover { inside in
+            if inside { hint.wrappedValue = text }
+            else if hint.wrappedValue == text { hint.wrappedValue = "" }
+        }.onDisappear { if hint.wrappedValue == text { hint.wrappedValue = "" } }
+    }
 }

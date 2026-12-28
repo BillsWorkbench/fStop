@@ -11,6 +11,7 @@ nonisolated struct ImportPhoto: Identifiable, Sendable {
 }
 
 nonisolated struct ImportReport: Sendable {
+    var trashed = 0
     var copied = 0
     var firstImportedPhoto: URL?
     var duplicates = 0
@@ -41,6 +42,13 @@ nonisolated struct ImportDuplicateResult: Sendable {
 actor PhotoImporter {
     static let shared = PhotoImporter()
     private let files = FileManager.default
+    private let moveToTrash: @Sendable (URL) throws -> Void
+
+    init(moveToTrash: @escaping @Sendable (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }) {
+        self.moveToTrash = moveToTrash
+    }
 
     func inspect(_ urls: [URL], sourceFolder: URL? = nil) -> [ImportPhoto] {
         let scoped = sourceFolder?.startAccessingSecurityScopedResource() == true
@@ -161,7 +169,7 @@ actor PhotoImporter {
     }
 
     func copy(_ photos: [ImportPhoto], into root: URL, access: URL, useCaptureDates: Bool,
-              manualDay: String?, event: String, existing: [String: String], sourceFolder: URL? = nil) -> ImportReport {
+              manualDay: String?, event: String, existing: [String: String], sourceFolder: URL? = nil, deleteAfterImport: Bool = false) -> ImportReport {
         let scoped = access.startAccessingSecurityScopedResource()
         let sourceScoped = sourceFolder?.startAccessingSecurityScopedResource() == true
         defer {
@@ -177,7 +185,9 @@ actor PhotoImporter {
             return report
         }
 
+        var verifiedCandidates: [(URL, URL)] = []
         for photo in photos {
+            if Task.isCancelled { return report }
             do {
                 let day = (useCaptureDates ? photo.captureDay : nil) ?? manualDay
                 guard let day, day.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil,
@@ -193,6 +203,7 @@ actor PhotoImporter {
                 let copied = try copyPhoto(photo.url, root: root, year: year, destination: destination, reuseOnly: existing[day] != nil)
                 if let copied {
                     report.copied += 1
+                    if deleteAfterImport { verifiedCandidates.append((photo.url, copied)) }
                     if report.firstImportedPhoto == nil { report.firstImportedPhoto = copied }
                     if copied.lastPathComponent != photo.url.lastPathComponent { report.renamed += 1 }
                 } else {
@@ -202,16 +213,42 @@ actor PhotoImporter {
                 report.failures.append("\(photo.url.lastPathComponent) — \(error.localizedDescription)")
             }
         }
+        guard !Task.isCancelled, let sourceFolder else { return report }
+        for (original, copy) in verifiedCandidates {
+            if Task.isCancelled { break }
+            do {
+                try Self.verify(original, copy: copy, sourceFolder: sourceFolder, root: root)
+                try moveToTrash(original)
+                report.trashed += 1
+            } catch {
+                report.failures.append("\(original.lastPathComponent) — imported, original kept. \(error.localizedDescription)")
+            }
+        }
         return report
+    }
+
+    static func verify(_ original: URL, copy: URL, sourceFolder: URL, root: URL) throws {
+        let path = original.resolvingSymlinksInPath().path
+        let library = root.resolvingSymlinksInPath().path + "/"
+        var src = stat(), dst = stat()
+        guard lstat(original.path, &src) == 0, lstat(copy.path, &dst) == 0,
+              src.st_dev != dst.st_dev || src.st_ino != dst.st_ino,
+              path.hasPrefix(sourceFolder.resolvingSymlinksInPath().path + "/"),
+              !path.hasPrefix(library), copy.resolvingSymlinksInPath().path.hasPrefix(library),
+              let before = PhotoFingerprint.read(original), before.size > 0,
+              let after = PhotoFingerprint.read(copy), before.size == after.size,
+              FileManager.default.contentsEqual(atPath: original.path, andPath: copy.path),
+              before == PhotoFingerprint.read(original), after == PhotoFingerprint.read(copy)
+        else { throw PhotoImportError.sourceChanged }
     }
 
     private func copyPhoto(_ source: URL, root: URL, year: URL, destination: URL, reuseOnly: Bool) throws -> URL? {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentTypeKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
         let values = try source.resourceValues(forKeys: keys)
         guard values.isRegularFile == true, values.isSymbolicLink != true,
-              !source.lastPathComponent.hasPrefix("."), PhotoScanner.isMedia(source, type: values.contentType),
+              !source.lastPathComponent.hasPrefix("."), PhotoScanner.isMedia(source, type: PhotoScanner.mediaType(source)),
               let fingerprint = PhotoFingerprint.read(source) else { throw PhotoImportError.invalidSource }
 
         let original = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -253,13 +290,13 @@ actor PhotoImporter {
             throw PhotoImportError.invalidDestination
         }
         let staged = destination.appendingPathComponent(staging)
-        let comparisonKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentTypeKey]
+        let comparisonKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let stagedSize = try staged.resourceValues(forKeys: [.fileSizeKey]).fileSize
         let peers = try files.contentsOfDirectory(at: destination, includingPropertiesForKeys: Array(comparisonKeys), options: .skipsHiddenFiles)
         for peer in peers {
             guard let values = try? peer.resourceValues(forKeys: comparisonKeys),
                   values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == stagedSize,
-                  PhotoScanner.isMedia(peer, type: values.contentType) else { continue }
+                  PhotoScanner.isMedia(peer, type: PhotoScanner.mediaType(peer)) else { continue }
             if files.contentsEqual(atPath: peer.path, andPath: staged.path) { return nil }
         }
 

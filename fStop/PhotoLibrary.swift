@@ -32,9 +32,18 @@ struct ScanResult: Sendable {
 enum PhotoScanner {
     nonisolated static let rawExtensions = ["nef", "nrw", "dng", "arw", "cr2", "cr3", "raf", "orf", "rw2", "pef", "srw"]
 
+    // Launch Services may be unavailable even when the file itself is readable.
+    nonisolated static func mediaType(_ url: URL) -> UTType? {
+        if let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType { return type }
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "tiff", "tif", "heic", "heif", "gif", "bmp", "webp", "avif": return .image
+        default: return UTType(filenameExtension: url.pathExtension)
+        }
+    }
+
     nonisolated static func isVideo(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
-        return suffix == "avi" || UTType(filenameExtension: suffix)?.conforms(to: .movie) == true
+        return ["avi","mov","mp4","m4v"].contains(suffix) || UTType(filenameExtension: suffix)?.conforms(to: .movie) == true
     }
 
     nonisolated static func isMedia(_ url: URL, type: UTType?) -> Bool {
@@ -51,7 +60,7 @@ enum PhotoScanner {
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
         var unreadable = 0
         var inspected = 0
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .contentTypeKey, .contentModificationDateKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .contentModificationDateKey, .fileSizeKey]
         guard let enumerator = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: keys,
             options: [.skipsHiddenFiles, .skipsPackageDescendants],
@@ -71,11 +80,11 @@ enum PhotoScanner {
                 // The URL enumerator does not follow symbolic links.
                 guard values.isSymbolicLink != true else { continue }
                 if values.isDirectory == true {
-                    if values.isPackage != true { directories.append(url) }
+                    if values.isPackage != true && url.pathExtension.lowercased() != "photoslibrary" { directories.append(url) } else { enumerator.skipDescendants() }
                     continue
                 }
                 guard values.isRegularFile == true else { continue }
-                if isMedia(url, type: values.contentType) {
+                if isMedia(url, type: PhotoScanner.mediaType(url)) {
                     photos.append(PhotoFile(url: url, modifiedDate: values.contentModificationDate, fileSize: values.fileSize))
                     guard includeNotes else { continue }
                     let sidecar = NotesStore.sidecar(for: url)

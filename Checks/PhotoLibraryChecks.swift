@@ -27,6 +27,8 @@ struct Check {
             precondition(CGImageDestinationFinalize(dest))
         }
         writePNG("Trip/Nested/Sample.png")
+        try await WorkflowChecks.run(base: base, sample: root.appendingPathComponent("Trip/Nested/Sample.png"))
+        if ProcessInfo.processInfo.environment["FSTOP_WORKFLOW_ONLY"] == "1" { return }
         writePNG(".Hidden/Secret.png")
         writePNG("Ignore.photoslibrary/Hidden.png")
         for name in ["Nikon.NEF", "Leica.DNG", "Broken.jpg", "Notes.txt", ".Hidden.jpg"] {

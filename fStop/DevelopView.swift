@@ -17,8 +17,10 @@ struct DevelopView: View {
     @State private var renderedPhoto: PhotoFile?
     @State private var renderedAdjustments = PhotoAdjustments()
     @State private var loading = false
+    @AppStorage("fStop.showFocus") private var showFocus = false
+    @State private var focus: NikonFocus?
     @State private var failed = false
-    private var photo: PhotoFile? { library.photos.first { $0.id == library.selection.id } }
+    private var photo: PhotoFile? { library.currentFrame(publishing) }
     private struct Request: Equatable { let photo: PhotoFile?; let full: Bool; let epoch: Int; let adjustments: PhotoAdjustments; let interactive: Bool }
 
     private var photoNotes: PhotoNotes { photo.map { library.draft(for: $0.id) } ?? PhotoNotes() }
@@ -50,12 +52,18 @@ struct DevelopView: View {
                     if let photo, photo.isVideo, let root = library.root, !library.libraryUnavailable {
                         VideoPreview(photo: photo, root: root).id(photo.id)
                     } else if let rendered {
-                        DevelopCanvas(image: rendered.image, actualPixels: actualPixels, photoID: photo?.id ?? URL(fileURLWithPath: "/"), crop: !loading && renderedPhoto == photo ? settings.cropDraft : nil, cropChanged: { settings.cropDraft = $0 }, sample: sampleAction(rendered.image), redEyeRadius: settings.correctingRedEye ? settings.redEyeRadius : nil, redEyeDraft: settings.redEyeDraft, changeRedEyeDraft: { settings.redEyeDraft = $0 })
+                        DevelopCanvas(image: rendered.image, actualPixels: actualPixels, photoID: photo?.id ?? URL(fileURLWithPath: "/"), crop: !loading && renderedPhoto == photo ? settings.cropDraft : nil, cropChanged: { settings.cropDraft = $0 }, sample: sampleAction(rendered.image), redEyeRadius: settings.correctingRedEye ? settings.redEyeRadius : nil, redEyeDraft: settings.redEyeDraft, changeRedEyeDraft: { settings.redEyeDraft = $0 },
+                                      focusPoint: showFocus && !publishing && renderedPhoto == photo ? focus?.projected(renderedAdjustments) : nil,
+                                      spots: settings.correctingRedEye && renderedPhoto == photo ? (settings.historyDraft?.adjustments ?? photoNotes.adjustments).redEyeSpots : [],
+                                      activeSpot: settings.redEyeIndex, selectSpot: { index, spot in
+                                          settings.redEyeIndex = index
+                                          settings.redEyeDraft = spot
+                                      })
                     }
                     if library.libraryUnavailable {
                         ContentUnavailableView("Library Unavailable", systemImage: "externaldrive.badge.exclamationmark", description: Text("Reconnect the photo drive, then return to Library to check again."))
                     } else if photo == nil {
-                        ContentUnavailableView("Select a Photo", systemImage: "photo", description: Text("Choose a photo in Library to begin developing."))
+                        ContentUnavailableView(frames.isEmpty ? "No matching photos" : "Select a Photo", systemImage: "photo", description: Text("Choose a photo in Library to begin developing."))
                     } else if failed {
                         ContentUnavailableView("Image Unavailable", systemImage: "photo.badge.exclamationmark", description: Text("macOS couldn’t decode this photo. Select another photo to continue."))
                     }
@@ -86,12 +94,18 @@ struct DevelopView: View {
             guard !Task.isCancelled else { return }
             rendered = result; renderedPhoto = photo; renderedAdjustments = adjustments; failed = result == nil; loading = false
         }
+        .task(id: showFocus && !publishing ? photo?.url : nil) {
+            focus = nil
+            guard showFocus, !publishing, let url = photo?.url else { return }
+            let result = await Task.detached { NikonFocus.read(url) }.value
+            if !Task.isCancelled { focus = result }
+        }
         .onChange(of: photoNotes.editHistory) { _, history in
             if case let .step(id) = settings.historyPreview, !history.contains(where: { $0.id == id }) {
                 settings.historyDraft = nil; settings.historyPreview = nil
             }
         }
-        .onChange(of: publishing) { _, _ in settings.historyDraft = nil; settings.historyPreview = nil }
+        .onChange(of: publishing) { _, _ in settings.correctingRedEye = false; settings.historyDraft = nil; settings.historyPreview = nil }
         .onChange(of: photo?.id) { _, _ in settings.historyDraft = nil; settings.historyPreview = nil; settings.before = false; settings.pickingGray = false; settings.correctingRedEye = false; settings.cropDraft = nil }
         .onDisappear { settings.historyDraft = nil; settings.historyPreview = nil; settings.pickingGray = false; settings.correctingRedEye = false; settings.before = false; settings.cropDraft = nil; settings.interacting = false }
         .onKeyPress(.escape) {
@@ -101,7 +115,7 @@ struct DevelopView: View {
                 return .handled
             }
             if settings.historyPreview != nil {
-                settings.historyDraft = nil; settings.historyPreview = nil
+                selectHistory(nil)
                 return .handled
             }
             if settings.redEyeDraft != nil {
@@ -113,16 +127,30 @@ struct DevelopView: View {
 
     private func select(_ photo: PhotoFile, modifiers: NSEvent.ModifierFlags) {
         library.beginUserNavigation()
-        library.selection.select(photo.id, in: library.photos, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
+        if filteredPublish { library.publishPreview = photo.id; return }
+        library.selection.select(photo.id, in: frames, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
     }
 
     private func editHistory(_ step: DevelopHistoryStep, section: DevelopHistorySection, individual: Bool) {
         selectHistory(.step(step.id))
         settings.historyDraft = DevelopHistoryDraft(step: step.id, section: section,
                                                    original: step.adjustments, individualStep: individual, adjustments: step.adjustments)
+        if section == .redEye {
+            settings.correctingRedEye = true
+            if let i = step.adjustments.redEyeSpots.indices.last {
+                settings.redEyeIndex = i
+                settings.redEyeDraft = step.adjustments.redEyeSpots[i]
+            }
+        }
     }
 
     private func finishHistoryGroup(_ apply: Bool) {
+        if apply, settings.historyDraft?.section == .redEye, let spot = settings.redEyeDraft, var draft = settings.historyDraft {
+            if let i = settings.redEyeIndex, draft.adjustments.redEyeSpots.indices.contains(i) {
+                draft.adjustments.redEyeSpots[i] = spot
+            } else if draft.adjustments.redEyeSpots.count < 32 { draft.adjustments.redEyeSpots.append(spot) }
+            settings.historyDraft = draft
+        }
         if apply, let draft = settings.historyDraft, let photo, draft.adjustments != draft.original {
             guard library.updateHistoryGroup(for: photo.id, draft: draft) else { return }
         }
@@ -140,9 +168,9 @@ struct DevelopView: View {
 
     private var renderAdjustments: PhotoAdjustments {
         if settings.pickingGray { return PhotoAdjustments() }
-        if let draft = settings.historyDraft { return draft.adjustments }
+        if let draft = settings.historyDraft, !settings.correctingRedEye { return draft.adjustments }
         let notes = photoNotes
-        switch settings.historyPreview {
+        switch settings.historyDraft == nil ? settings.historyPreview : nil {
         case .original: return PhotoAdjustments()
         case .existing: return notes.adjustments
         case let .step(id):
@@ -150,13 +178,17 @@ struct DevelopView: View {
         case nil: break
         }
         if settings.before { return PhotoAdjustments() }
-        var values = notes.adjustments
+        var values = settings.historyDraft?.adjustments ?? notes.adjustments
         if settings.correctingRedEye {
             // The mouse places corrections in the original image geometry.
             values.clockwiseTurns = 0
             values.crop = PhotoCrop()
             values.distortion = 0
-            if let draft = settings.redEyeDraft { values.redEyeSpots.append(draft) }
+            if let draft = settings.redEyeDraft {
+                if let index = settings.redEyeIndex, values.redEyeSpots.indices.contains(index) {
+                    values.redEyeSpots[index] = draft
+                } else { values.redEyeSpots.append(draft) }
+            }
             return values
         }
         if let crop = settings.cropDraft { values.crop = crop.preview }
@@ -195,10 +227,19 @@ struct DevelopView: View {
         settings.pickingGray = false; settings.error = nil
     }
 
-    private var index: Int { library.photos.firstIndex { $0.id == library.selection.id } ?? 0 }
+    private var frames: [PhotoFile] { library.filmstrip(publishing) }
+    private var filteredPublish: Bool { publishing && library.publishFilter.mode != .all }
+    private var index: Int { let id = photo?.id; return frames.firstIndex { $0.id == id } ?? 0 }
     private func move(_ offset: Int) {
         library.beginUserNavigation()
-        library.selection.move(by: offset, in: library.photos)
+        if library.selection.id == nil && !filteredPublish && library.developFilter.mode == .all {
+            library.selection.id = frames.first?.id
+            return
+        }
+        let next = index + offset
+        guard frames.indices.contains(next) else { return }
+        if filteredPublish { library.publishPreview = frames[next].id }
+        else { library.selection.id = frames[next].id }
     }
 
     private var viewerBar: some View {
@@ -218,14 +259,15 @@ struct DevelopView: View {
             else if settings.before { Text("Before").font(.caption.bold()) }
             else if settings.isPreviewingHistory { Text("History Preview").font(.caption.bold()) }
             Spacer(minLength: 6)
+            if !publishing { FocusToggle(enabled: $showFocus, focus: focus) }
             Button { move(-1) } label: { Image(systemName: "chevron.left") }
                 .disabled(index <= 0).keyboardShortcut(.leftArrow, modifiers: []).help("Previous Photo")
             Button { move(1) } label: { Image(systemName: "chevron.right") }
-                .disabled(index >= library.photos.count - 1).keyboardShortcut(.rightArrow, modifiers: []).help("Next Photo")
+                .disabled(index >= frames.count - 1).keyboardShortcut(.rightArrow, modifiers: []).help("Next Photo")
             Picker("Zoom", selection: $actualPixels) {
                 Text("Fit").tag(false)
                 Text("100%").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 120)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 120).help("Fit the photo to the viewer or show actual pixels")
                 .disabled(photo == nil || photo?.isVideo == true || library.libraryUnavailable)
             Button(settings.before ? "Show After" : "Show Before", systemImage: "rectangle.lefthalf.inset.filled") {
                 settings.historyDraft = nil; settings.historyPreview = nil
@@ -236,7 +278,7 @@ struct DevelopView: View {
             if !publishing {
                 Button("Edit History", systemImage: "clock.arrow.circlepath") {
                     historyVisible.toggle()
-                    if !historyVisible { settings.historyDraft = nil; settings.historyPreview = nil }
+                    if !historyVisible { selectHistory(nil) }
                 }
                 .labelStyle(.iconOnly)
                 .tint(historyVisible ? .accentColor : .primary)
@@ -247,17 +289,26 @@ struct DevelopView: View {
     }
 
     private var filmstrip: some View {
-        VStack(spacing: 0) {
+        let displayed = frames
+        let current = photo?.id
+        return VStack(spacing: 0) {
             HStack {
-                Text(library.selectedFolder?.lastPathComponent ?? "Filmstrip").lineLimit(1)
-                Spacer()
-                Text("\(library.photos.count) photos · Library order & filters").foregroundStyle(.secondary)
+                StarFilterBar(filter: publishing ? $library.publishFilter : $library.developFilter)
+                if publishing {
+                    Picker("Filter scope", selection: $library.filterSelectionOnly) {
+                        Text("Selection").tag(true)
+                        Text("All in view").tag(false)
+                    }.labelsHidden().frame(width: 110)
+                    .help("Choose whether to filter selected photos or all photos in the current Library view. All matches will export.")
+                }
+                Spacer(minLength: 0)
+                Text("\(displayed.count) shown").fixedSize().foregroundStyle(.secondary)
             }.font(.caption).padding(.horizontal, 12).padding(.top, 8)
             ScrollView(.horizontal) {
                     LazyHStack(spacing: 8) {
-                        ForEach(library.photos) { photo in
+                        ForEach(displayed) { photo in
                             PhotoCell(photo: photo, root: library.root ?? photo.url.deletingLastPathComponent(),
-                                      selected: library.selection.ids.contains(photo.id), height: 76,
+                                      selected: current == photo.id || (!filteredPublish && library.selection.ids.contains(photo.id)), height: 76,
                                       notes: library.draft(for: photo.id), cacheEpoch: library.thumbnailEpoch)
                                 .frame(width: 112)
                                 .contentShape(Rectangle())
@@ -271,18 +322,27 @@ struct DevelopView: View {
                                 .contextMenu {
                                     ExternalEditorMenu(library: library, file: photo.url)
                                     Button("Open in Finder") { library.revealInFinder(photo.url) }
-                                    Button("Select All") { library.selection.selectAll(in: library.photos) }
+                                    if !filteredPublish {
+                                        Button("Select All") {
+                                            library.selection.restore(Set(displayed.map(\.id)), primary: current, in: displayed)
+                                        }
+                                    }
                                     Divider()
                                     AdjustmentContextMenu(library: library, photo: photo.id)
                                 }
                         }
                     }.scrollTargetLayout().padding(10)
             }
+            .overlay {
+                if displayed.isEmpty { Text("No matching thumbnails · Clear the rating filter or change scope").font(.caption) }
+            }
+            .id(publishing ? "publish-\(library.publishFilter.mode.rawValue)-\(library.publishFilter.stars)-\(library.filterSelectionOnly)" : "develop")
             .scrollPosition(id: $filmstripAnchor, anchor: .center)
-            .onChange(of: library.selection.id) { _, id in filmstripAnchor = id }
-            .onChange(of: library.photos) { _, _ in filmstripAnchor = library.selection.id }
-            .onAppear { filmstripAnchor = library.selection.id }
-        }.frame(height: 142).background(.bar)
+            .onChange(of: displayed.map(\.id)) { _, _ in filmstripAnchor = current }
+            .onChange(of: photo?.id) { _, id in filmstripAnchor = id }
+            .onChange(of: library.photos) { _, _ in filmstripAnchor = photo?.id }
+            .onAppear { filmstripAnchor = photo?.id }
+        }.frame(height: 156).background(.bar)
     }
 }
 
@@ -379,7 +439,8 @@ private struct DevelopHistoryPanel: View {
                 if !expanded.insert(group.id).inserted { expanded.remove(group.id) }
             }.labelStyle(.iconOnly).buttonStyle(.plain)
             Button {
-                select(.step(last))
+                if group.section == .redEye, let step = group.steps.last { edit(step, .redEye, false) }
+                else { select(.step(last)) }
                 focusedStep = .group(group.id)
             } label: {
                 HStack(spacing: 4) {
@@ -443,7 +504,8 @@ private struct DevelopHistoryPanel: View {
     private func historyRow(_ step: DevelopHistoryStep) -> some View {
         HStack(spacing: 6) {
             Button {
-                select(.step(step.id))
+                if DevelopHistorySection(action: step.title) == .redEye { edit(step, .redEye, true) }
+                else { select(.step(step.id)) }
                 focusedStep = .step(step.id)
             } label: {
                 Text(step.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -501,5 +563,33 @@ private struct DevelopHistoryPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct StarFilterBar: View {
+    @Binding var filter: StarFilter
+    var body: some View {
+        HStack(spacing: 4) {
+            Picker("Rating", selection: Binding(get: { filter.mode }, set: { filter = StarFilter(mode: $0, stars: filter.stars) })) {
+                ForEach(StarFilter.Mode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }.labelsHidden().frame(width: 112)
+             .help("Filter thumbnails by rating. Choose All photos to clear.")
+            ForEach(1...5, id: \.self) { n in
+                let active = filter.mode != .all && filter.mode != .none
+                Button {
+                    filter = filter.selecting(n)
+                } label: {
+                    Image(systemName: active && n <= filter.stars ? "star.fill" : "star")
+                        .foregroundStyle(active && n <= filter.stars ? Color("BrandOrange") : Color.secondary)
+                        .font(.system(size: 14)).frame(width: 17, height: 22).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                 .accessibilityLabel("Filter by \(n) stars")
+                 .help("Filter thumbnails by \(n) stars without changing ratings")
+            }
+            if filter.mode != .all {
+                Button { filter = StarFilter() } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).help("Clear rating filter")
+            }
+        }
     }
 }

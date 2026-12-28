@@ -13,15 +13,25 @@ struct DevelopCanvas: NSViewRepresentable {
     var redEyeDraft: RedEyeSpot? = nil
     var changeRedEyeDraft: ((RedEyeSpot) -> Void)? = nil
 
+    var focusPoint: CGPoint? = nil
+    var spots: [RedEyeSpot] = []
+    var activeSpot: Int?
+    var selectSpot: ((Int, RedEyeSpot) -> Void)?
+
     func makeNSView(context: Context) -> DevelopScrollView { DevelopScrollView() }
     func updateNSView(_ view: DevelopScrollView, context: Context) {
         view.doubleClick = doubleClick
+        view.picture.focusPoint = focusPoint
+        view.picture.spots = spots
+        view.picture.activeSpot = activeSpot
+        view.picture.selectSpot = selectSpot
+        view.picture.needsDisplay = true
         view.show(image, photoID: photoID, actualPixels: actualPixels, sample: sample, redEyeRadius: redEyeRadius, redEyeDraft: redEyeDraft, changeRedEyeDraft: changeRedEyeDraft, crop: crop, cropChanged: cropChanged)
     }
 }
 
 final class DevelopScrollView: NSScrollView {
-    private let picture = PannablePhoto()
+    fileprivate let picture = PannablePhoto()
     var doubleClick: (() -> Void)? {
         get { picture.doubleClick }
         set { picture.doubleClick = newValue }
@@ -117,6 +127,10 @@ final class DevelopScrollView: NSScrollView {
 }
 
 final class PannablePhoto: NSImageView {
+    var focusPoint: CGPoint? = nil
+    var spots: [RedEyeSpot] = []
+    var activeSpot: Int?
+    var selectSpot: ((Int, RedEyeSpot) -> Void)?
     var photoRect = NSRect.zero
     var doubleClick: (() -> Void)?
     var sample: ((CGPoint) -> Void)?
@@ -139,6 +153,19 @@ final class PannablePhoto: NSImageView {
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.current?.imageInterpolation = .high
         image?.draw(in: photoRect, from: .zero, operation: .sourceOver, fraction: 1)
+        if let focusPoint {
+            let center = CGPoint(x: photoRect.minX + focusPoint.x * photoRect.width,
+                                 y: photoRect.maxY - focusPoint.y * photoRect.height)
+            let box = NSBezierPath(rect: CGRect(x: center.x-10, y: center.y-8, width: 20, height: 16))
+            NSColor.black.setStroke(); box.lineWidth = 4; box.stroke()
+            NSColor.systemRed.setStroke(); box.lineWidth = 2; box.stroke()
+        }
+        for (index, spot) in spots.enumerated() where index != activeSpot {
+            let c = pupilCenter(spot), r = spot.radius * min(photoRect.width, photoRect.height)
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x-r, y: c.y-r, width: 2*r, height: 2*r))
+            NSColor.black.setStroke(); ring.lineWidth = 3; ring.stroke()
+            NSColor.systemYellow.setStroke(); ring.lineWidth = 1.5; ring.stroke()
+        }
         let center = redEyeDraft.map(pupilCenter) ?? pointer
         if let center, let radius = redEyeDraft?.radius ?? redEyeRadius, redEyeDraft != nil || photoRect.contains(center) {
             let size = radius * min(photoRect.width, photoRect.height)
@@ -249,6 +276,19 @@ final class PannablePhoto: NSImageView {
             doubleClick()
             return
         }
+        let click = convert(event.locationInWindow, from: nil)
+        func distance(_ spot: RedEyeSpot) -> CGFloat {
+            let c = pupilCenter(spot)
+            return hypot(click.x-c.x, click.y-c.y)
+        }
+        let extent = min(photoRect.width, photoRect.height)
+        if let index = spots.indices.filter({ $0 != activeSpot && distance(spots[$0]) <= max(10, spots[$0].radius*extent+5) })
+            .min(by: { distance(spots[$0]) < distance(spots[$1]) }) {
+            let spot = spots[index]
+            selectSpot?(index, spot)
+            dragPupil(spot, from: event)
+            return
+        }
         if let redEyeDraft {
             dragPupil(redEyeDraft, from: event)
             return
@@ -309,5 +349,16 @@ final class PannablePhoto: NSImageView {
             scroll.reflectScrolledClipView(clip)
             updateRedEyePointer(at: next.locationInWindow)
         }
+    }
+}
+
+struct FocusToggle: View {
+    @Binding var enabled: Bool
+    let focus: NikonFocus?
+    var body: some View {
+        Button { enabled.toggle() } label: {
+            Label(enabled ? focus?.name ?? "—" : "AF", systemImage: "viewfinder")
+        }.buttonStyle(.bordered)
+        .help(enabled ? focus.map { "Primary autofocus point " + $0.name } ?? "No supported autofocus point" : "Show Nikon D700 autofocus point")
     }
 }

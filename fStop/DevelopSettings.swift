@@ -8,7 +8,10 @@ import Combine
     @Published var correctingRedEye = false {
         didSet { if !correctingRedEye { redEyeDraft = nil } }
     }
-    @Published var redEyeDraft: RedEyeSpot?
+    @Published var redEyeIndex: Int?
+    @Published var redEyeDraft: RedEyeSpot? {
+        didSet { if redEyeDraft == nil { redEyeIndex = nil } }
+    }
     @Published var redEyeRadius = 0.015
     @Published var before = false
     @Published var historyDraft: DevelopHistoryDraft?

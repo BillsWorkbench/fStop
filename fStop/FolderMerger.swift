@@ -62,7 +62,7 @@ nonisolated struct FolderMerger {
         var handled = Set<URL>()
         // Move photos and their sidecars together before processing orphan sidecars.
         for item in items where kind(item) == .typeRegular {
-            let type = try? item.resourceValues(forKeys: [.contentTypeKey]).contentType
+            let type = PhotoScanner.mediaType(item)
             guard PhotoScanner.isMedia(item, type: type) else { continue }
             let sidecar = byName[NotesStore.sidecar(for: item).lastPathComponent]
             let companion = sidecar.flatMap { kind($0) == .typeDirectory ? nil : $0 }

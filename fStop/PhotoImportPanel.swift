@@ -16,6 +16,7 @@ struct PhotoImportPanel: View {
     @State private var event = ""
     @State private var folders: [String: [String]] = [:]
     @State private var existing: [String: String] = [:]
+    @State private var deleteAfterImport = false
     @State private var report: ImportReport?
     @State private var duplicateResult: ImportDuplicateResult?
 
@@ -101,6 +102,10 @@ struct PhotoImportPanel: View {
                     }
                 }
             }
+            Toggle("Delete after import", isOn: $deleteAfterImport)
+            if deleteAfterImport {
+                Text("Move verified originals to the macOS Trash after copying. Skipped files stay in place.").font(.caption)
+            }
             Toggle("Use capture dates", isOn: $useCaptureDates)
             if needsManualDate {
                 DatePicker(useCaptureDates ? "Fallback date" : "Import date", selection: $manualDate, displayedComponents: .date)
@@ -172,7 +177,7 @@ struct PhotoImportPanel: View {
             let result = await PhotoImporter.shared.copy(photos, into: root, access: access,
                                                          useCaptureDates: capture, manualDay: date,
                                                          event: eventName, existing: destinations,
-                                                         sourceFolder: request.sourceFolder)
+                                                         sourceFolder: request.sourceFolder, deleteAfterImport: deleteAfterImport)
             isCopying = false
             if result.firstImportedPhoto != nil, library.root == root {
                 didImport(result)

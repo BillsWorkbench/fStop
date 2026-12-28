@@ -20,7 +20,7 @@ import Combine
 
     func sendToPhotos(library: LibraryModel, choice: PhotosLibrarySender.Copy) {
         guard !photosBusy, !busy, !library.libraryUnavailable, let root = library.root else { return }
-        let photos = library.selectedPhotos.filter { !$0.isVideo }
+        let photos = library.exportSelection
         guard !photos.isEmpty else { return }
         if choice == .edited && photos.contains(where: { library.noteErrors[$0.id] != nil }) {
             photosResult = .init(added: 0, errors: ["Resolve the selected photos’ sidecar errors in Library before sending edited copies."])
@@ -41,7 +41,7 @@ import Combine
 
     func chooseDestination(library: LibraryModel) {
         guard !busy, options.valid, let root = library.root, !library.libraryUnavailable else { return }
-        let selected = library.selectedPhotos.filter { !$0.isVideo }
+        let selected = library.exportSelection
         guard !selected.contains(where: { library.noteErrors[$0.id] != nil }) else {
             message = "Resolve the selected photos’ sidecar errors in Library before exporting."; return
         }

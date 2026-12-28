@@ -11,7 +11,7 @@ struct DevelopControls: View {
     @State private var curveChannel = CurveChannel.rgb
     private var values: PhotoAdjustments { settings.historyDraft?.adjustments ?? photo.map { library.draft(for: $0.id).adjustments } ?? PhotoAdjustments() }
     private var editable: Bool { (!settings.isPreviewingHistory || settings.historyDraft != nil) && photo?.isVideo == false && !library.libraryUnavailable && photo.map { library.noteErrors[$0.id] == nil } == true }
-    private var photo: PhotoFile? { library.photos.first { $0.id == library.selection.id } }
+    private var photo: PhotoFile? { library.currentFrame(false) }
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
@@ -25,6 +25,7 @@ struct DevelopControls: View {
                     presetRow.disabled(settings.historyDraft != nil)
             }.padding(14)
             Divider()
+            ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(photo.map { library.noteSaveErrors[$0.id] ?? (library.noteDrafts[$0.id] == nil ? "Adjustments saved beside the photo" : "Saving adjustments…") } ?? "Select a photo to edit")
@@ -64,24 +65,42 @@ struct DevelopControls: View {
                                         .keyboardShortcut(.return, modifiers: [])
                                     Button("Cancel") { settings.redEyeDraft = nil }
                                 }
+                                if let index = settings.redEyeIndex, values.redEyeSpots.indices.contains(index) {
+                                    Button("Remove Selected Correction", role: .destructive) {
+                                        settings.redEyeDraft = nil
+                                        edit("Remove Red-eye Correction") { $0.redEyeSpots.remove(at: index) }
+                                    }
+                                }
                             } else {
-                                Text("Click the center of a red pupil to place a correction.")
+                                Text("Click a saved circle to edit it or a red pupil to add a correction.")
                                     .font(.caption).foregroundStyle(.secondary)
                                 Slider(value: $settings.redEyeRadius, in: 0.003...0.06) { Text("Pupil Size") }
                             }
                         }
                         if !values.redEyeSpots.isEmpty {
-                            Text("Darken Last Correction").font(.caption)
-                            DottedSlider(value: Binding(get: { values.redEyeSpots.last?.darkening ?? 0 }, set: { amount in
-                                edit("Darken Last Red-eye Correction") { adjustments in
-                                    guard let index = adjustments.redEyeSpots.indices.last else { return }
-                                    adjustments.redEyeSpots[index].darkening = amount
+                            ForEach(values.redEyeSpots.indices, id: \.self) { index in
+                                HStack {
+                                    Button("Correction \(index+1)", systemImage: settings.redEyeIndex == index ? "checkmark.circle.fill" : "circle") {
+                                        guard values.redEyeSpots.indices.contains(index) else { return }
+                                        settings.before = false
+                                        settings.pickingGray = false
+                                        settings.cropDraft = nil
+                                        settings.correctingRedEye = true
+                                        settings.redEyeIndex = index
+                                        settings.redEyeDraft = values.redEyeSpots[index]
+                                    }
+                                    Spacer()
+                                    Button("Remove", role: .destructive) {
+                                        settings.redEyeDraft = nil
+                                        edit("Remove Red-eye Correction") {
+                                            if $0.redEyeSpots.indices.contains(index) { $0.redEyeSpots.remove(at: index) }
+                                        }
+                                    }
                                 }
-                            }), range: 0...1, step: 0.01, editingChanged: setInteraction)
-                            .accessibilityLabel("Darken Last Correction")
+                            }
                             Button("Clear Red-eye Corrections") { settings.redEyeDraft = nil; edit("Clear Red-eye Corrections") { $0.redEyeSpots.removeAll() } }
                         }
-                    }.disabled(!editable)
+                    }.disabled(!editable).id("pupilEditor")
                     section("Curves") {
                         Picker("Channel", selection: $curveChannel) {
                             ForEach(CurveChannel.allCases) { Text($0.rawValue).tag($0) }
@@ -135,6 +154,9 @@ struct DevelopControls: View {
                         CropControls(library: library, photo: photo, rendered: rendered)
                     }
                 }.padding(14)
+            }.onChange(of: settings.historyDraft?.step) { _, _ in
+                if settings.historyDraft?.section == .redEye { reader.scrollTo("pupilEditor", anchor: .top) }
+            }
             }
         }.background(.background)
         .sheet(isPresented: $savingPreset) { if let photo { SavePresetSheet(library: library, photo: photo.id) } }
@@ -193,11 +215,16 @@ struct DevelopControls: View {
         }.controlSize(.small)
     }
     private func applyRedEye() {
-        guard editable, let photo, let draft = settings.redEyeDraft, draft.valid,
-              values.redEyeSpots.count < 32 else { return }
+        guard editable, photo != nil, let draft = settings.redEyeDraft, draft.valid else { return }
         var adjusted = values
-        adjusted.redEyeSpots.append(draft)
-        library.setAdjustments(adjusted, for: [photo.id], action: "Remove Red-eye")
+        if let index = settings.redEyeIndex {
+            guard adjusted.redEyeSpots.indices.contains(index) else { return }
+            adjusted.redEyeSpots[index] = draft
+        } else {
+            guard adjusted.redEyeSpots.count < 32 else { return }
+            adjusted.redEyeSpots.append(draft)
+        }
+        edit(settings.redEyeIndex == nil ? "Remove Red-eye" : "Edit Red-eye Correction") { $0.redEyeSpots = adjusted.redEyeSpots }
         settings.redEyeDraft = nil
     }
 

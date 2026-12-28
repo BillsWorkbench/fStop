@@ -16,11 +16,13 @@ nonisolated struct DevelopHistoryStep: Codable, Equatable, Identifiable, Sendabl
 }
 
 nonisolated enum DevelopHistorySection: String, Sendable {
+    case redEye = "Red-eye Removal"
     case tone = "Tone", presence = "Presence", color = "Color", detail = "Detail"
     case whiteBalance = "White Balance", curves = "Curves", lens = "Lens Corrections"
 
     init?(action: String) {
         let name = action.hasPrefix("Reset ") ? String(action.dropFirst(6)) : action
+        if name.localizedCaseInsensitiveContains("red-eye") { self = .redEye; return }
         switch name {
         case "Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks", Self.tone.rawValue: self = .tone
         case "Texture", "Clarity", "Dehaze", Self.presence.rawValue: self = .presence
@@ -129,6 +131,34 @@ nonisolated struct PhotoNotes: Codable, Equatable, Sendable {
         var operations = try historyOperations()
         guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
         let patch = try Self.historyPatch(from: Self.adjustmentFields(original), to: Self.adjustmentFields(updated))
+        // Later red-eye steps contain whole arrays. Carry edits to matching pupils
+        // through those snapshots without replacing pupils added later.
+        if section == .redEye {
+            let before = original.redEyeSpots, after = updated.redEyeSpots
+            let changes = after.difference(from: before)
+            for later in operations.indices where later > index {
+                guard let data = operations[later].patch,
+                      var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      fields["redEyeSpots"] != nil else { continue }
+                var spots = operations[later].adjustments.redEyeSpots
+                if before.count == after.count {
+                    for i in before.indices where before[i] != after[i] {
+                        if let j = spots.firstIndex(of: before[i]) { spots[j] = after[i] }
+                    }
+                } else {
+                    for change in changes {
+                        switch change {
+                        case let .remove(_, spot, _):
+                            if let j = spots.firstIndex(of: spot) { spots.remove(at: j) }
+                        case let .insert(i, spot, _):
+                            if !spots.contains(spot), spots.count < 32 { spots.insert(spot, at: min(i, spots.count)) }
+                        }
+                    }
+                }
+                fields["redEyeSpots"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spots))
+                operations[later].patch = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+            }
+        }
         if individualStep {
             guard let old = operations[index].patch,
                   var fields = try JSONSerialization.jsonObject(with: old) as? [String: Any],
